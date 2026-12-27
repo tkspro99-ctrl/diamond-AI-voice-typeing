@@ -71,9 +71,30 @@ for i=1,#stopAll do if t==stopAll[i] then return true end end
 return false
 end
 local function writeWord(st)local t=st:lower():match("^%s*(.-)%s*$")return t:match("^write%s+(.+)$") or t:match("^(.+)%s+likho$") or t:match("^(.+)%s+likhein$") or t:match("^(.+)%s+लिखो$") or t:match("^(.+)%s+लिखें$")end
-local ignored_update_version=prefs.getFloat("ignored_update_version",0.0)local installed_update_version=prefs.getFloat("installed_update_version",0.0)if prefs.getString("build_tag","")~="v31e" then
-pcall(function() prefs.edit().putString("build_tag","v31e").commit() end)pcall(function() service.speak("New fixed version loaded.") end)end
-function saveConfig()local editor=prefs.edit()for _,k in ipairs({"ai_model","groq_api_key","dg_api_key","source_lang","target_lang","text_style","user_dict","t_learning","groq_model"}) do editor.putString(k,config[k]) end
+local ignored_update_version=prefs.getFloat("ignored_update_version",0.0)local installed_update_version=prefs.getFloat("installed_update_version",0.0)if prefs.getString("build_tag","")~="v31f" then
+pcall(function() prefs.edit().putString("build_tag","v31f").commit() end)pcall(function() service.speak("New fixed version loaded.") end)end
+pcall(function()local st=prefs.getString("update_state","")if st~="" then
+local kind,ver,len,upath=st:match("^(%a+)|([^|]*)|([^|]*)|(.*)$")local msg=nil
+if kind=="saved" then
+msg="Last update: saved, version "..tostring(ver).."."elseif kind=="writing" then
+local paths={}if type(debug)=="table" and type(debug.getinfo)=="function" then
+local s2=tostring(debug.getinfo(1,"S").source or ""):gsub("^@","")if s2:find("/",1,true) then paths[#paths+1]=s2 end
+end
+if upath and upath~="" then paths[#paths+1]=upath end
+local matched=false
+for i=1,#paths do
+local got=nil
+pcall(function()local f=io.open(paths[i],"r")if f then got=f:read("*a"); f:close() end
+end)if got and #got==tonumber(len or 0) and got:find("current_version",1,true) then matched=true end
+end
+if matched then
+msg="Update to version "..tostring(ver).." is installed."pcall(function() prefs.edit().putFloat("installed_update_version",tonumber(ver) or 0).commit() end)else
+msg="Last update did not finish. Version "..tostring(version_text).." is still running."end
+elseif kind=="failed" then
+msg="Last update failed. "..tostring(ver).."."end
+if msg then pcall(function() service.speak(msg) end) end
+pcall(function() prefs.edit().putString("update_state","").commit() end)end
+end)function saveConfig()local editor=prefs.edit()for _,k in ipairs({"ai_model","groq_api_key","dg_api_key","source_lang","target_lang","text_style","user_dict","t_learning","groq_model"}) do editor.putString(k,config[k]) end
 for _,k in ipairs({"emoji","trans","offline","use_sound","use_vibrate","auto_send","smart_reply","app_profile","ai_correct","cont","auto_punct","auto_newline"}) do editor.putBoolean(k,config[k]) end
 editor.putInt("polish",config.polish)editor.commit()end
 function triggerFeedback(action)local act=action; local snd=config.use_sound; local vib=config.use_vibrate
@@ -471,45 +492,56 @@ end
 end
 return "ERROR",nil,nil
 end,update_version_url,update_script_url,eff_ver,ignored_update_version,isManual,function(status,data,new_ver)if status=="UPDATE_READY" then
-local builder=AlertDialog.Builder(service)builder.setTitle("Update Available!")builder.setMessage("A new version ("..tostring(new_ver)..") is available.\nUpdate now?\n\n(Your version: "..version_text..")")builder.setPositiveButton("YES",{onClick=function(v)local good=false
+local builder=AlertDialog.Builder(service)builder.setTitle("Update Available!")builder.setMessage("A new version ("..tostring(new_ver)..") is available.\nUpdate now?\n\n(Your version: "..version_text..")\n\nIf the update does not finish, import main.lua the way you installed this version.")builder.setPositiveButton("YES",{onClick=function(v)local good=false
 pcall(function()good=data:find("current_version",1,true)~=nil and data:find("Diamond",1,true)~=nil
 end)if not good then
-service.speak("Update file damaged. Nothing changed.")return
+pcall(function() service.speak("Update file damaged. Nothing changed.") end)return
 end
-service.speak("Downloaded "..#data.." bytes. Saving the update now.")local paths={}local function addPath(p)if not p then return end
+local dlen=#data
+pcall(function() service.speak("Downloaded "..dlen.." bytes. Writing the file now.") end)local paths={}local function addPath(p)if not p then return end
 p=tostring(p)if p=="" then return end
 if p:find("/",1,true) and p:sub(-4)==".lua" then paths[#paths+1]=p end
 end
-pcall(function()local src2=tostring(debug.getinfo(1,"S").source or ""):gsub("^@","")addPath(src2)end)pcall(function()local lp=service.getLuaPath()if type(lp)=="string" then addPath(lp) end
-end)pcall(function() addPath(tostring(service.getLuaDir()).."/"..script_file_name) end)local savedPath,savedSize,lastErr=nil,0,"no writable path found"for i=1,#paths do
+pcall(function()if type(debug)=="table" and type(debug.getinfo)=="function" then
+addPath(tostring(debug.getinfo(1,"S").source or ""):gsub("^@",""))end
+end)pcall(function()if type(service.getLuaPath)=="function" then
+local lp=service.getLuaPath()if type(lp)=="string" then addPath(lp) end
+end
+end)pcall(function() addPath(tostring(service.getLuaDir()).."/"..script_file_name) end)local function setState(kind,a,b,c)pcall(function()prefs.edit().putString("update_state",kind.."|"..tostring(a or "").."|"..tostring(b or "").."|"..tostring(c or "")).commit()end)end
+local savedPath,savedSize,lastErr=nil,0,"no writable path found"for i=1,#paths do
 local path=paths[i]local dup=false
 for j=1,i-1 do if paths[j]==path then dup=true end end
 if not dup then
-local oldText=nil
+setState("writing",new_ver,dlen,path)local oldText=nil
 pcall(function()local of=io.open(path,"r")if of then oldText=of:read("*a"); of:close() end
-end)local w,werr=io.open(path,"w")if w then
+end)local tmp=path..".new"local w,werr=nil,nil
+pcall(function() w,werr=io.open(tmp,"w") end)if w then
 local okw,wres=pcall(function() local r=w:write(data); w:close(); return r end)if okw and wres then
-local back=nil
-pcall(function()local rf=io.open(path,"r")if rf then back=rf:read("*a"); rf:close() end
-end)local backLen=0
-if back then backLen=#back end
-if back and backLen==#data and back:find("current_version",1,true) then
-savedPath=path; savedSize=backLen
+local back,backLen=nil,0
+pcall(function()local rf=io.open(tmp,"r")if rf then back=rf:read("*a"); rf:close() end
+end)if back then backLen=#back end
+local complete=back and backLen==dlen and back:find("current_version",1,true)if complete then
+pcall(function() os.rename(tmp,path) end)local dest=nil
+pcall(function()local df=io.open(path,"r")if df then dest=df:read("*a"); df:close() end
+end)if dest and #dest==dlen and dest:find("current_version",1,true) then
+savedPath=path; savedSize=#dest
 pcall(function()local bk=io.open(path..".bak","w")if bk and oldText then bk:write(oldText); bk:close() end
 end)break
 else
-lastErr="read back "..tostring(backLen).." bytes but saved "..#data
-if oldText then pcall(function() local rf2=io.open(path,"w"); if rf2 then rf2:write(oldText); rf2:close() end end) end
+lastErr="could not replace the file at "..path
 end
 else
+lastErr="wrote "..tostring(backLen).." bytes of "..dlen
+end
+pcall(function() os.remove(tmp) end)else
 lastErr=tostring(wres or "write failed")end
 else
-lastErr=tostring(werr or "cannot open for writing")end
+lastErr=tostring(werr or "cannot open for writing"):gsub("%.new","")end
 end
 end
 if savedPath then
-pcall(function() prefs.edit().putFloat("installed_update_version",new_ver).commit() end)pcall(function() installed_update_version=new_ver end)service.speak("Update saved. "..savedSize.." bytes checked in "..savedPath..". Version "..tostring(new_ver).." is now on this phone. Restart the extension to use it.")else
-service.speak("Update not saved. "..lastErr..". Nothing changed, your file is safe.")end
+setState("saved",new_ver,savedSize,savedPath)pcall(function() prefs.edit().putFloat("installed_update_version",new_ver).commit() end)pcall(function() installed_update_version=new_ver end)pcall(function() service.speak("Update saved. "..savedSize.." bytes checked in "..savedPath..". Version "..tostring(new_ver).." is on this phone. Restart the extension.") end)else
+setState("failed",lastErr,dlen,"")pcall(function() service.speak("Update not saved. "..lastErr..". Nothing changed, your file is safe.") end)end
 end})builder.setNegativeButton("LATER",{onClick=function(v)prefs.edit().putFloat("ignored_update_version",new_ver).commit()ignored_update_version=new_ver
 if isManual then service.speak("Update cancelled.") end
 end})builder.setNeutralButton("WHAT'S NEW",{onClick=function(v) openWhatsNew() end})local upDlg=builder.create()pcall(function() upDlg.getWindow().setType(2032) end)upDlg.show()elseif status=="UP_TO_DATE" and isManual then
