@@ -71,8 +71,8 @@ for i=1,#stopAll do if t==stopAll[i] then return true end end
 return false
 end
 local function writeWord(st)local t=st:lower():match("^%s*(.-)%s*$")return t:match("^write%s+(.+)$") or t:match("^(.+)%s+likho$") or t:match("^(.+)%s+likhein$") or t:match("^(.+)%s+लिखो$") or t:match("^(.+)%s+लिखें$")end
-local ignored_update_version=prefs.getFloat("ignored_update_version",0.0)if prefs.getString("build_tag","")~="v31d" then
-pcall(function() prefs.edit().putString("build_tag","v31d").commit() end)pcall(function() service.speak("New fixed version loaded.") end)end
+local ignored_update_version=prefs.getFloat("ignored_update_version",0.0)local installed_update_version=prefs.getFloat("installed_update_version",0.0)if prefs.getString("build_tag","")~="v31e" then
+pcall(function() prefs.edit().putString("build_tag","v31e").commit() end)pcall(function() service.speak("New fixed version loaded.") end)end
 function saveConfig()local editor=prefs.edit()for _,k in ipairs({"ai_model","groq_api_key","dg_api_key","source_lang","target_lang","text_style","user_dict","t_learning","groq_model"}) do editor.putString(k,config[k]) end
 for _,k in ipairs({"emoji","trans","offline","use_sound","use_vibrate","auto_send","smart_reply","app_profile","ai_correct","cont","auto_punct","auto_newline"}) do editor.putBoolean(k,config[k]) end
 editor.putInt("polish",config.polish)editor.commit()end
@@ -452,6 +452,9 @@ list_dict.setOnItemClickListener(luajava.createProxy("android.widget.AdapterView
 btn_save_dict.onClick=function(v)local finalDict=""for i=0,adpDict.getCount()-1 do if finalDict=="" then finalDict=adpDict.getItem(i) else finalDict=finalDict.."|"..adpDict.getItem(i) end end
 config.user_dict=finalDict; saveConfig(); service.speak("Dictionary Saved"); dictDlg.dismiss()end; dictDlg.show()end
 function checkScriptUpdate(isManual)if isManual then service.speak("Checking for updates...") end
+local eff_ver=tonumber(current_version) or 0
+local inst_ver=tonumber(prefs.getFloat("installed_update_version",0.0)) or 0
+if inst_ver>eff_ver then eff_ver=inst_ver end
 task(function(v_url,s_url,c_ver,ign_ver,manual_flag)require "import"import "java.net.URL"import "java.io.BufferedReader"import "java.io.InputStreamReader"local s,remote_ver_str=pcall(function()local url=URL(v_url)local conn=url.openConnection(); conn.setConnectTimeout(10000); conn.setReadTimeout(10000)local reader=BufferedReader(InputStreamReader(conn.getInputStream()))local res=reader.readLine(); reader.close()return res
 end)if s and remote_ver_str then
 local remote_ver=tonumber(remote_ver_str)if remote_ver and remote_ver>c_ver then
@@ -467,22 +470,50 @@ return "UP_TO_DATE",nil,nil
 end
 end
 return "ERROR",nil,nil
-end,update_version_url,update_script_url,current_version,ignored_update_version,isManual,function(status,data,new_ver)if status=="UPDATE_READY" then
+end,update_version_url,update_script_url,eff_ver,ignored_update_version,isManual,function(status,data,new_ver)if status=="UPDATE_READY" then
 local builder=AlertDialog.Builder(service)builder.setTitle("Update Available!")builder.setMessage("A new version ("..tostring(new_ver)..") is available.\nUpdate now?\n\n(Your version: "..version_text..")")builder.setPositiveButton("YES",{onClick=function(v)local good=false
 pcall(function()good=data:find("current_version",1,true)~=nil and data:find("Diamond",1,true)~=nil
 end)if not good then
 service.speak("Update file damaged. Nothing changed.")return
 end
-local path=service.getLuaDir().."/"..script_file_name
-local oldFile=io.open(path,"r")if oldFile then
-local oldText=oldFile:read("*a")oldFile:close()local backup=io.open(path..".bak","w")if backup then backup:write(oldText or ""); backup:close() end
+service.speak("Downloaded "..#data.." bytes. Saving the update now.")local paths={}local function addPath(p)if not p then return end
+p=tostring(p)if p=="" then return end
+if p:find("/",1,true) and p:sub(-4)==".lua" then paths[#paths+1]=p end
 end
-local file=io.open(path,"w")if file then
-file:write(data); file:close()service.speak("Update done. Restart the extension.")end
+pcall(function()local src2=tostring(debug.getinfo(1,"S").source or ""):gsub("^@","")addPath(src2)end)pcall(function()local lp=service.getLuaPath()if type(lp)=="string" then addPath(lp) end
+end)pcall(function() addPath(tostring(service.getLuaDir()).."/"..script_file_name) end)local savedPath,savedSize,lastErr=nil,0,"no writable path found"for i=1,#paths do
+local path=paths[i]local dup=false
+for j=1,i-1 do if paths[j]==path then dup=true end end
+if not dup then
+local oldText=nil
+pcall(function()local of=io.open(path,"r")if of then oldText=of:read("*a"); of:close() end
+end)local w,werr=io.open(path,"w")if w then
+local okw,wres=pcall(function() local r=w:write(data); w:close(); return r end)if okw and wres then
+local back=nil
+pcall(function()local rf=io.open(path,"r")if rf then back=rf:read("*a"); rf:close() end
+end)local backLen=0
+if back then backLen=#back end
+if back and backLen==#data and back:find("current_version",1,true) then
+savedPath=path; savedSize=backLen
+pcall(function()local bk=io.open(path..".bak","w")if bk and oldText then bk:write(oldText); bk:close() end
+end)break
+else
+lastErr="read back "..tostring(backLen).." bytes but saved "..#data
+if oldText then pcall(function() local rf2=io.open(path,"w"); if rf2 then rf2:write(oldText); rf2:close() end end) end
+end
+else
+lastErr=tostring(wres or "write failed")end
+else
+lastErr=tostring(werr or "cannot open for writing")end
+end
+end
+if savedPath then
+pcall(function() prefs.edit().putFloat("installed_update_version",new_ver).commit() end)pcall(function() installed_update_version=new_ver end)service.speak("Update saved. "..savedSize.." bytes checked in "..savedPath..". Version "..tostring(new_ver).." is now on this phone. Restart the extension to use it.")else
+service.speak("Update not saved. "..lastErr..". Nothing changed, your file is safe.")end
 end})builder.setNegativeButton("LATER",{onClick=function(v)prefs.edit().putFloat("ignored_update_version",new_ver).commit()ignored_update_version=new_ver
 if isManual then service.speak("Update cancelled.") end
 end})builder.setNeutralButton("WHAT'S NEW",{onClick=function(v) openWhatsNew() end})local upDlg=builder.create()pcall(function() upDlg.getWindow().setType(2032) end)upDlg.show()elseif status=="UP_TO_DATE" and isManual then
-service.speak("Already on the latest version.")elseif status=="ERROR" and isManual then
+service.speak("Already on the latest version. Version "..tostring(eff_ver).." is installed.")elseif status=="ERROR" and isManual then
 service.speak("Failed to connect or fetch updates.")end
 end)end
 function cmdOn()return prefs.getBoolean("cmd_on",true)~=false
